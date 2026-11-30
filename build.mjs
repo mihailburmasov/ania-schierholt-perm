@@ -864,7 +864,7 @@ async function pageCollections() {
   for (const c of collections) {
     const pathName = `/collections/${c.id}/`;
     const trail = [...cr, [pathName, c.title]];
-    const gallery = c.frames.map((photo, i) => `<a class="collection-frame" href="${photo.full}" target="_blank" rel="noopener" aria-label="Открыть ${esc(photo.name)}"><img src="${photo.src}" alt="${esc(`${c.title}, образ ${i + 1}`)}" loading="lazy" decoding="async"><span>${String(i + 1).padStart(2, "0")}</span></a>`).join("");
+    const gallery = c.frames.map((photo, i) => `<a class="collection-frame" href="${photo.full}" data-zoom aria-label="Увеличить ${esc(photo.name)}"><img src="${photo.src}" alt="${esc(`${c.title}, образ ${i + 1}`)}" loading="lazy" decoding="async"><span>${String(i + 1).padStart(2, "0")}</span></a>`).join("");
     write(`collections/${c.id}/index.html`, layout({
       title: `${c.title} ${site.brand} — лукбук`, desc: `${c.frames.length} образов коллекции ${c.title} бренда ${site.brand}.`, path: pathName,
       og: c.frames[0].full,
