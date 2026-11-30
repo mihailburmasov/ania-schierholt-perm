@@ -843,7 +843,7 @@ async function pageCollections() {
           ? `bank/aw26/aw26-p${number}-1` : `aw26/aw26-p${number}-1`;
         if (fs.existsSync(path.join(ROOT, `_source/raw/${rel}.jpg`))) {
           const photo = await img(rel, [480, 960, 1440]);
-          frames.push({ src: photo.small, full: photo.src, name: `Образ ${n}`, items: lookList[n - 1]?.items || [] });
+          frames.push({ src: photo.small, full: photo.src, name: `Образ ${n}` });
         }
       }
     } else {
@@ -864,7 +864,7 @@ async function pageCollections() {
   for (const c of collections) {
     const pathName = `/collections/${c.id}/`;
     const trail = [...cr, [pathName, c.title]];
-    const gallery = c.frames.map((photo, i) => `<div class="collection-frame"><a class="collection-frame__photo" href="${photo.full}" data-zoom aria-label="Увеличить ${esc(photo.name)}"><img src="${photo.src}" alt="${esc(`${c.title}, образ ${i + 1}`)}" loading="lazy" decoding="async"></a><span>${String(i + 1).padStart(2, "0")}</span>${photo.items?.length ? `<div class="collection-frame__items"><p>Модели из каталога:</p>${photo.items.map(({ p, v }) => `<a href="${p.url}?c=${v.color}">${esc(p.title)} · ${esc(p.article)}</a>`).join("")}<button type="button" class="btn btn--dark" data-add-look='${JSON.stringify(photo.items.map(({ p, v }) => ({ id: p.id, color: v.color })))}'>Добавить эти модели в корзину</button></div>` : ""}</div>`).join("");
+    const gallery = c.frames.map((photo, i) => `<a class="collection-frame" href="${photo.full}" data-zoom aria-label="Увеличить ${esc(photo.name)}"><img src="${photo.src}" alt="${esc(`${c.title}, образ ${i + 1}`)}" loading="lazy" decoding="async"><span>${String(i + 1).padStart(2, "0")}</span></a>`).join("");
     write(`collections/${c.id}/index.html`, layout({
       title: `${c.title} ${site.brand} — лукбук`, desc: `${c.frames.length} образов коллекции ${c.title} бренда ${site.brand}.`, path: pathName,
       og: c.frames[0].full,

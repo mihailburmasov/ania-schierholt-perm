@@ -220,7 +220,7 @@
     var a = e.target.closest("[data-zoom]");
     if (!a) return;
     e.preventDefault();
-    var scope = a.closest("[data-gallery], .collection-gallery") || a.parentNode;
+    var scope = a.closest("[data-gallery]") || a.parentNode;
     lbList = $$("[data-zoom]", scope).map(function (x) { return x.getAttribute("href"); });
     lbIdx = Math.max(0, lbList.indexOf(a.getAttribute("href")));
     lb = document.createElement("div");
