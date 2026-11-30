@@ -136,7 +136,7 @@ async function prepareImages() {
 
 // ---------- общий шаблон ----------
 const nav = [
-  ["/catalog/", "В бутике"],
+  ["/catalog/", "Каталог"],
   ["/collections/", "Коллекции"],
   ["/accessories/", "Аксессуары"],
   ["/shoes/", "Обувь"],
@@ -222,7 +222,7 @@ ${body}
       <p class="footer__text">Монобрендовый бутик немецкой женской одежды ${esc(site.brand)}. Представленные вещи можно посмотреть в Перми; размер подтвердит консультант.</p>
     </div>
     <div>
-      <h3 class="footer__h">В бутике</h3>
+      <h3 class="footer__h">Каталог</h3>
       ${cat.categories.filter((c) => products.some((p) => p.category === c)).map((c) => `<a href="/catalog/${c.id}/">${esc(c.name)}</a>`).join("")}
       <a href="/accessories/">Аксессуары</a>
       <a href="/shoes/">Обувь</a>
@@ -427,7 +427,7 @@ function pageHome() {
     <p class="kicker">${esc(ed.hero.kicker)}</p>
     <h1 class="hero__title">${esc(site.brand)} <span>в Перми</span></h1>
     <p class="hero__tag">${esc(ed.hero.tagline)}</p>
-    <a class="btn btn--light" href="/catalog/">Смотреть коллекцию</a>
+    <a class="btn btn--light" href="/catalog/">Смотреть каталог</a>
   </div>
 </section>
 
@@ -448,7 +448,7 @@ function pageHome() {
 ${materialsBlock()}
 
 <section class="section section--tint"><div class="wrap">
-  <div class="section__head"><div><p class="kicker">Каталог бутика</p><h2 class="h2">Выберите свой образ</h2></div><a class="link" href="/catalog/">Весь каталог · ${products.length}</a></div>
+  <div class="section__head"><div><p class="kicker">Каталог</p><h2 class="h2">Выберите свой образ</h2></div><a class="link" href="/catalog/">Все модели с карточками · ${products.length}</a></div>
   <div class="grid">${featured.map((p) => card(p)).join("")}</div>
 </div></section>
 
@@ -611,7 +611,7 @@ function pageCatalog(category) {
   ${crumbs(cr)}
   <div class="page-head">
     <h1 class="h1 h1--page">${esc(category ? category.seoTitle : `${site.brand}: каталог`)}</h1>
-    <p class="lead">Выберите модель и уточните нужный размер. Наличие подтвердит консультант бутика.</p>
+    <p class="lead">Здесь собраны модели с подробными карточками. Образы других коллекций смотрите в <a href="/collections/">лукбуках</a>. Наличие понравившейся вещи и её размер уточнит консультант.</p>
   </div>
   <nav class="cat-chips" aria-label="Категории">
     <a href="/catalog/" class="chip${!category ? " is-on" : ""}">Все <sup>${products.length}</sup></a>
@@ -853,7 +853,7 @@ async function pageCollections() {
     }
     if (frames.length) collections.push({ ...def, frames });
   }
-  const note = "Фотографии коллекций бренда показывают образы. Наличие конкретной вещи, её размер и цену уточняйте у консультанта. Подтверждённые позиции бутика находятся в разделе «В бутике».";
+  const note = "Лукбуки показывают все образы коллекций. Некоторые вещи могут быть представлены в бутике. Наличие понравившейся модели, её размер и цену уточняйте у консультанта.";
   const card = (c) => `<a class="collection-card" href="/collections/${c.id}/"><img src="${c.frames[0].src}" alt="${esc(c.title)}" loading="lazy"><span class="kicker">${esc(c.label)} · ${c.frames.length} образов</span><h2 class="h2">${esc(c.title)}</h2></a>`;
   const cr = [["/", "Главная"], ["/collections/", "Коллекции"]];
   write("collections/index.html", layout({
@@ -868,7 +868,7 @@ async function pageCollections() {
     write(`collections/${c.id}/index.html`, layout({
       title: `${c.title} ${site.brand} — лукбук`, desc: `${c.frames.length} образов коллекции ${c.title} бренда ${site.brand}.`, path: pathName,
       og: c.frames[0].full,
-      body: `<div class="wrap">${crumbs(trail)}<div class="page-head"><p class="kicker">${esc(c.label)}</p><h1 class="h1 h1--page">${esc(c.title)}</h1><p class="lead">${esc(note)}</p><a class="link" href="/catalog/">Смотреть вещи в бутике</a></div><div class="collection-gallery">${gallery}</div></div>`,
+      body: `<div class="wrap">${crumbs(trail)}<div class="page-head"><p class="kicker">${esc(c.label)}</p><h1 class="h1 h1--page">${esc(c.title)}</h1><p class="lead">${esc(note)}</p><a class="link" href="/catalog/">Смотреть каталог</a></div><div class="collection-gallery">${gallery}</div></div>`,
       main: "page-collections", jsonld: [crumbsLd(trail)],
     }));
   }

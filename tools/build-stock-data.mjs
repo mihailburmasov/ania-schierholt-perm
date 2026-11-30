@@ -44,7 +44,7 @@ for (const item of selected) {
 }
 const data = {
   _comment: 'Товары из отмеченных клиенткой PDF. Источник каждой карточки — поле source и data/stock-selection.json. Год коллекции в интерфейсе не выводится. Размеры без подтверждённой системы RU/DE уточняет консультант.',
-  collections: { shop: { name: 'В бутике', short: 'В бутике' }, aw26: { name: 'Лукбук Ania Schierholt', short: 'Лукбук' } },
+  collections: { shop: { name: 'Подборка бутика', short: 'Подборка' }, aw26: { name: 'Лукбук Ania Schierholt', short: 'Лукбук' } },
   categories, colors, products,
 };
 fs.writeFileSync(path, JSON.stringify(data, null, 2) + '\n');
