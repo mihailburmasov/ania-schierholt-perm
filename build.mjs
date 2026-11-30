@@ -14,6 +14,7 @@ const brandLogo = fs.readFileSync(path.join(ROOT, "src/brand/ania-schierholt-log
   .replace("<svg ", '<svg class="logo__mark" role="img" aria-hidden="true" focusable="false" ');
 const { looks } = read("data/looks.json");
 const ed = read("data/editorial.json"); // первый экран, философия бренда, материалы, капсулы
+const newCollections = fs.existsSync(path.join(ROOT, "data/new-collections.json")) ? read("data/new-collections.json") : {};
 const VERSION = Date.now().toString(36);
 // BASE — подпапка, если сайт лежит не в корне домена (демо на GitHub Pages: BASE=/ania-schierholt-perm).
 // В этом режиме сайт закрыт от индексации, а форма предупреждает, что заявки не отправляются.
@@ -135,7 +136,8 @@ async function prepareImages() {
 
 // ---------- общий шаблон ----------
 const nav = [
-  ["/catalog/", "Каталог"],
+  ["/catalog/", "В бутике"],
+  ["/collections/", "Коллекции"],
   ["/accessories/", "Аксессуары"],
   ["/shoes/", "Обувь"],
   ["/capsules/", "Капсулы"],
@@ -220,10 +222,11 @@ ${body}
       <p class="footer__text">Монобрендовый бутик немецкой женской одежды ${esc(site.brand)}. Представленные вещи можно посмотреть в Перми; размер подтвердит консультант.</p>
     </div>
     <div>
-      <h3 class="footer__h">Каталог</h3>
+      <h3 class="footer__h">В бутике</h3>
       ${cat.categories.filter((c) => products.some((p) => p.category === c)).map((c) => `<a href="/catalog/${c.id}/">${esc(c.name)}</a>`).join("")}
       <a href="/accessories/">Аксессуары</a>
       <a href="/shoes/">Обувь</a>
+      <a href="/collections/">Коллекции бренда</a>
     </div>
     <div>
       <h3 class="footer__h">Покупателям</h3>
@@ -823,6 +826,54 @@ function pageLooks() {
   }));
 }
 
+async function pageCollections() {
+  const definitions = [
+    { id: "ss27", title: "Весна — лето 2027", label: "SS27", count: 44 },
+    { id: "fw26", title: "Осень — зима 2026/27", label: "FW 26/27", count: 29 },
+    { id: "ss26", title: "Весна — лето 2026", label: "SS26", count: 46 },
+  ];
+  const collections = [];
+  for (const def of definitions) {
+    let frames;
+    if (def.id === "fw26") {
+      frames = [];
+      for (let n = 1; n <= 29; n++) {
+        const number = String(n).padStart(2, "0");
+        const rel = fs.existsSync(path.join(ROOT, `_source/raw/bank/aw26/aw26-p${number}-1.jpg`))
+          ? `bank/aw26/aw26-p${number}-1` : `aw26/aw26-p${number}-1`;
+        if (fs.existsSync(path.join(ROOT, `_source/raw/${rel}.jpg`))) {
+          const photo = await img(rel, [480, 960, 1440]);
+          frames.push({ src: photo.small, full: photo.src, name: `Образ ${n}` });
+        }
+      }
+    } else {
+      frames = (newCollections[def.id] || []).map((photo, i) => ({
+        src: `/collection-img/${photo.file}`, full: `/collection-img/${photo.file}`, name: `Образ ${i + 1}`,
+      }));
+    }
+    if (frames.length) collections.push({ ...def, frames });
+  }
+  const note = "Фотографии коллекций бренда показывают образы. Наличие конкретной вещи, её размер и цену уточняйте у консультанта. Подтверждённые позиции бутика находятся в разделе «В бутике».";
+  const card = (c) => `<a class="collection-card" href="/collections/${c.id}/"><img src="${c.frames[0].src}" alt="${esc(c.title)}" loading="lazy"><span class="kicker">${esc(c.label)} · ${c.frames.length} образов</span><h2 class="h2">${esc(c.title)}</h2></a>`;
+  const cr = [["/", "Главная"], ["/collections/", "Коллекции"]];
+  write("collections/index.html", layout({
+    title: `Коллекции ${site.brand} — лукбуки`, desc: `Актуальные лукбуки ${site.brand}: весна и лето 2026 и 2027, осень и зима 2026/27.`, path: "/collections/",
+    body: `<div class="wrap">${crumbs(cr)}<div class="page-head"><h1 class="h1 h1--page">Коллекции Ania Schierholt</h1><p class="lead">${esc(note)}</p></div><div class="collection-list">${collections.map(card).join("")}</div></div>`,
+    main: "page-collections", jsonld: [crumbsLd(cr)],
+  }));
+  for (const c of collections) {
+    const pathName = `/collections/${c.id}/`;
+    const trail = [...cr, [pathName, c.title]];
+    const gallery = c.frames.map((photo, i) => `<a class="collection-frame" href="${photo.full}" target="_blank" rel="noopener" aria-label="Открыть ${esc(photo.name)}"><img src="${photo.src}" alt="${esc(`${c.title}, образ ${i + 1}`)}" loading="lazy" decoding="async"><span>${String(i + 1).padStart(2, "0")}</span></a>`).join("");
+    write(`collections/${c.id}/index.html`, layout({
+      title: `${c.title} ${site.brand} — лукбук`, desc: `${c.frames.length} образов коллекции ${c.title} бренда ${site.brand}.`, path: pathName,
+      og: c.frames[0].full,
+      body: `<div class="wrap">${crumbs(trail)}<div class="page-head"><p class="kicker">${esc(c.label)}</p><h1 class="h1 h1--page">${esc(c.title)}</h1><p class="lead">${esc(note)}</p><a class="link" href="/catalog/">Смотреть вещи в бутике</a></div><div class="collection-gallery">${gallery}</div></div>`,
+      main: "page-collections", jsonld: [crumbsLd(trail)],
+    }));
+  }
+}
+
 function pageBoutique() {
   const cr = [["/", "Главная"], ["/boutique/", "Бутик"]];
   const body = `<div class="wrap">
@@ -1013,7 +1064,7 @@ function catalogJs() {
 }
 
 function seoFiles() {
-  const urls = ["/", "/catalog/", "/accessories/", "/shoes/", ...cat.categories.filter((c) => products.some((p) => p.category === c)).map((c) => `/catalog/${c.id}/`), ...products.map((p) => p.url), "/capsules/", ...capsules.map((c) => c.url), "/about/", "/looks/", "/boutique/", "/delivery/", "/politika-konfidentsialnosti/", "/soglasie/"];
+  const urls = ["/", "/catalog/", "/collections/", ...["ss27", "fw26", "ss26"].filter((id) => id === "fw26" || newCollections[id]?.length).map((id) => `/collections/${id}/`), "/accessories/", "/shoes/", ...cat.categories.filter((c) => products.some((p) => p.category === c)).map((c) => `/catalog/${c.id}/`), ...products.map((p) => p.url), "/capsules/", ...capsules.map((c) => c.url), "/about/", "/looks/", "/boutique/", "/delivery/", "/politika-konfidentsialnosti/", "/soglasie/"];
   write("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${site.domain}${u}</loc></url>`).join("\n")}\n</urlset>\n`);
   write("robots.txt", `User-agent: *\nDisallow: /cart/\nDisallow: /spasibo/\nDisallow: /send.php\nClean-param: utm_source&utm_medium&utm_campaign&utm_content&utm_term&yclid&c\n\nSitemap: ${site.domain}/sitemap.xml\n`);
   // Товарный фид для Яндекса (Директ, Товары) — только позиции с ценой
@@ -1054,6 +1105,9 @@ async function ogImage() {
 
 function staticFiles() {
   const copy = (from, to) => { fs.mkdirSync(path.dirname(path.join(DIST, to)), { recursive: true }); fs.copyFileSync(path.join(ROOT, from), path.join(DIST, to)); };
+  const collectionRoot = path.join(ROOT, "src/collection-img");
+  if (fs.existsSync(collectionRoot)) for (const season of fs.readdirSync(collectionRoot))
+    for (const file of fs.readdirSync(path.join(collectionRoot, season))) copy(`src/collection-img/${season}/${file}`, `collection-img/${season}/${file}`);
   copy("src/css/style.css", "assets/style.css");
   copy("src/js/app.js", "assets/app.js");
   copy("src/.htaccess", ".htaccess");
@@ -1148,6 +1202,7 @@ pageCapsules();
 for (const c of capsules) pageCapsule(c);
 pageAbout();
 pageLooks();
+await pageCollections();
 pageBoutique();
 pageDelivery();
 pageCart();
