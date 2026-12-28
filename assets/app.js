@@ -52,7 +52,11 @@
   var KEY = "s60_cart";
   var cart = store.get(KEY, []).filter(function (l) { return CAT[l.id]; });
   cart.forEach(function (l) { if (l.size && l.size !== "help" && (CAT[l.id].z || []).indexOf(l.size) < 0) l.size = "help"; });
-  function save() { store.set(KEY, cart); renderCount(); }
+  function save() {
+    store.set(KEY, cart);
+    renderCount();
+    clearDraft($('[data-form="order"]'));
+  }
   function count() { return cart.reduce(function (n, l) { return n + l.qty; }, 0); }
   function renderCount() {
     $$("[data-cart-count]").forEach(function (el) { var n = count(); el.textContent = n; el.hidden = !n; });
@@ -69,17 +73,20 @@
     var btn = $(".cart-btn"); if (btn) { btn.classList.remove("is-bump"); void btn.offsetWidth; btn.classList.add("is-bump"); }
     openDrawer();
   }
-  function sizeLabel(s) { return !s ? "" : s === "help" ? "помочь с размером" : (SITE.sizeRu[s] || "") + " RU / " + s + " DE"; }
+  function sizeLabel(s) {
+    if (!s || s === "help") return s ? "помочь с размером" : "";
+    return s + " DE / " + SITE.sizeRu[s] + " RU";
+  }
   function lineHtml(l, i, full) {
     var p = CAT[l.id], v = p.v[l.color] || {};
     var sizeSel = '<select data-line-size="' + i + '" aria-label="Размер"><option value="">Размер…</option>' +
-      (p.z || []).map(function (s) { return '<option value="' + s + '"' + (l.size === s ? " selected" : "") + ">" + SITE.sizeRu[s] + " RU / " + s + " DE</option>"; }).join("") +
+      (p.z || []).map(function (s) { return '<option value="' + s + '"' + (l.size === s ? " selected" : "") + ">" + sizeLabel(s) + "</option>"; }).join("") +
       '<option value="help"' + (l.size === "help" ? " selected" : "") + ">Помочь с размером</option></select>";
     return '<div class="line">' +
       '<a class="line__img" href="' + p.u + "?c=" + l.color + '"><img src="' + v.i + '" alt="" loading="lazy"></a>' +
       "<div>" +
         '<a class="line__title" href="' + p.u + "?c=" + l.color + '">' + esc(p.t) + "</a>" +
-        '<div class="line__meta">' + esc(p.a) + " · " + esc(v.n) + (l.length ? " · длина " + esc(l.length) : "") + (!full && l.size ? " · " + esc(sizeLabel(l.size)) : "") + (!full && !l.size ? " · размер уточнить" : "") + "</div>" +
+        '<div class="line__meta">' + esc(p.a) + " · " + esc(v.n) + (l.length ? " · длина " + esc(l.length) : "") + (!full ? " · " + esc(sizeLabel(l.size) || "размер уточнить") : "") + "</div>" +
         (full ? '<div class="line__opts">' + sizeSel + (p.s ? '<select data-line-length="' + i + '" aria-label="Длина"><option value="стандартная"' + (l.length !== "укороченная" ? " selected" : "") + '>Стандартная длина</option><option value="укороченная"' + (l.length === "укороченная" ? " selected" : "") + ">Укороченная</option></select>" : "") +
           '<span class="qty"><button type="button" data-line-dec="' + i + '" aria-label="Меньше">−</button><span>' + l.qty + '</span><button type="button" data-line-inc="' + i + '" aria-label="Больше">+</button></span></div>' : "") +
       "</div>" +
@@ -220,7 +227,7 @@
     var a = e.target.closest("[data-zoom]");
     if (!a) return;
     e.preventDefault();
-    var scope = a.closest("[data-gallery]") || a.parentNode;
+    var scope = a.closest("[data-gallery], .collection-gallery") || a.parentNode;
     lbList = $$("[data-zoom]", scope).map(function (x) { return x.getAttribute("href"); });
     lbIdx = Math.max(0, lbList.indexOf(a.getAttribute("href")));
     lb = document.createElement("div");
@@ -239,31 +246,108 @@
   /* ---------- фильтры каталога ---------- */
   var grid = $("[data-grid]");
   if (grid) {
-    var q = new URLSearchParams(location.search);
-    var state = { color: q.get("color") || "", short: q.get("short") === "1" };
-    var shortBox = $("[data-short-filter]");
+    var params = new URLSearchParams(location.search);
+    var category = $('[data-filter="category"]');
+    var choices = $$("[data-filter]").filter(function (select) { return select !== category; });
+    var cards = $$("[data-card]", grid);
+    var categoryLinks = $$("[data-category-link]");
+    var currentCategory = $('[data-category-link][aria-current]').dataset.categoryLink;
+    var state = { category: currentCategory };
+    var goods = Object.values(CAT);
+    var plural = new Intl.PluralRules("ru");
+    var forms = { one: "модель", few: "модели", many: "моделей" };
+
+    function values(p, key) {
+      if (key === "season") return [p.season || "other"];
+      if (key === "category") return [p.category];
+      if (key === "color") return Object.keys(p.v);
+      return p.z;
+    }
+    function matches(p, skip) {
+      return Object.keys(state).every(function (key) {
+        return key === skip || !state[key] || values(p, key).includes(state[key]);
+      });
+    }
+    function renderCard(card, p) {
+      var first = Object.keys(p.v)[0], color = state.color || first;
+      var variant = p.v[color], photo = $(".card__media img", card);
+      if (photo && photo.getAttribute("src") !== variant.i) {
+        if (!photo.dataset.original) photo.dataset.original = photo.srcset;
+        photo.srcset = color === first ? photo.dataset.original : "";
+        photo.src = variant.i;
+        photo.alt = p.t + " " + p.a + ", " + variant.n;
+      }
+      var link = new URL(p.u, location.origin);
+      if (state.color) link.searchParams.set("c", color);
+      if (state.size) link.searchParams.set("size", state.size);
+      $$("a", card).forEach(function (a) { a.href = link.pathname + link.search; });
+    }
     function apply() {
       var shown = 0;
-      $$("[data-card]", grid).forEach(function (c) {
-        var ok = (!state.color || c.getAttribute("data-colors").split(" ").indexOf(state.color) > -1) && (!state.short || c.getAttribute("data-short") === "1");
-        c.hidden = !ok; if (ok) shown++;
+      var url = new URL(location.href);
+      var query = new URLSearchParams();
+      choices.forEach(function (select) {
+        var key = select.dataset.filter;
+        state[key] = select.value;
+        if (state[key]) {
+          url.searchParams.set(key, state[key]);
+          query.set(key, state[key]);
+        } else url.searchParams.delete(key);
+        select.classList.toggle("is-selected", !!state[key]);
       });
-      $$("[data-color]").forEach(function (b) { b.classList.toggle("is-on", b.getAttribute("data-color") === state.color); });
-      if (shortBox) shortBox.checked = state.short;
-      var cnt = $("[data-count]"); if (cnt) cnt.textContent = "Показано: " + shown;
+      cards.forEach(function (card) {
+        var p = CAT[card.dataset.card];
+        card.hidden = !matches(p);
+        if (card.hidden) return;
+        shown++;
+        renderCard(card, p);
+      });
+
+      // Исключаем пустые сочетания по данным моделей. Сведения об остатках здесь не используются.
+      choices.concat(category).forEach(function (select) {
+        var key = select.dataset.filter;
+        var valid = new Set(goods.filter(function (p) { return matches(p, key); }).flatMap(function (p) { return values(p, key); }));
+        Array.from(select.options).forEach(function (o) {
+          o.disabled = !!o.value && !o.selected && !valid.has(o.value);
+        });
+        if (select === category) categoryLinks.forEach(function (a) {
+          var id = a.dataset.categoryLink;
+          a.hidden = !!id && id !== currentCategory && !valid.has(id);
+          a.href = a.pathname + (query.toString() ? "?" + query : "");
+        });
+      });
+      var season = state.season && state.season !== "other" ? state.season + "/" : "";
+      $("[data-season-looks]").href = BASE + "/collections/" + season;
+      $("[data-count]").textContent = shown + " " + forms[plural.select(shown)];
       $("[data-empty]").hidden = !!shown;
-      var u = new URL(location.href);
-      state.color ? u.searchParams.set("color", state.color) : u.searchParams.delete("color");
-      state.short ? u.searchParams.set("short", "1") : u.searchParams.delete("short");
-      history.replaceState(null, "", u);
+      $(".filters [data-reset]").hidden = !currentCategory && !query.toString();
+      history.replaceState(null, "", url);
     }
-    $$("[data-color]").forEach(function (b) { b.addEventListener("click", function () { state.color = b.getAttribute("data-color"); apply(); }); });
-    if (shortBox) shortBox.addEventListener("change", function () { state.short = shortBox.checked; apply(); });
-    var reset = $("[data-reset]"); if (reset) reset.addEventListener("click", function () { state = { color: "", short: false }; apply(); });
-    // в ссылках категорий сохраняем выбранный цвет
-    $$(".cat-chips a").forEach(function (a) { a.addEventListener("click", function () { if (state.color) a.href = a.pathname + "?color=" + state.color; }); });
-    // карточки ведут на товар в выбранном цвете
-    grid.addEventListener("click", function (e) { var a = e.target.closest("a"); if (a && state.color && a.pathname.indexOf("/product/") > -1) a.href = a.pathname + "?c=" + state.color; });
+    function changeFilters() {
+      // Закреплённая панель доступна и в середине длинного списка.
+      var scrolledPastFirstRow = grid.getBoundingClientRect().top < 0;
+      apply();
+      if (scrolledPastFirstRow) $(".catalog-head").scrollIntoView();
+    }
+    category.value = currentCategory;
+    category.addEventListener("change", function () {
+      var link = categoryLinks.find(function (a) { return a.dataset.categoryLink === category.value; });
+      location.href = link.href;
+    });
+    choices.forEach(function (select) {
+      select.value = params.get(select.dataset.filter) || "";
+      if (select.selectedIndex < 0) select.value = "";
+      select.addEventListener("change", changeFilters);
+    });
+    $$("[data-reset]").forEach(function (a) {
+      a.addEventListener("click", function (e) {
+        if (currentCategory) return;
+        e.preventDefault();
+        choices.forEach(function (select) { select.value = ""; });
+        changeFilters();
+      });
+    });
+    window.addEventListener("pageshow", function () { category.value = currentCategory; });
     apply();
   }
 
@@ -273,9 +357,16 @@
     var pid = prod.getAttribute("data-product");
     var P = CAT[pid];
     var sel = { color: Object.keys(P.v)[0], size: "", length: P.s ? "стандартная" : "" };
+    function updateQuestion() {
+      var details = [P.t, P.a, P.v[sel.color].n, sizeLabel(sel.size), sel.length].filter(Boolean).join(" · ");
+      clearDraft($('[data-form="question"]'));
+      $("[data-question-model]").textContent = details;
+      $('[data-form="question"]').dataset.source = "Вопрос о модели " + details;
+    }
     function setVariant(c) {
-      if (!P.v[c]) return;
+      if (!Object.hasOwn(P.v, c)) return;
       sel.color = c;
+      updateQuestion();
       $$("[data-variant]").forEach(function (b) { var on = b.getAttribute("data-variant") === c; b.classList.toggle("is-on", on); b.setAttribute("aria-pressed", on); });
       $$("[data-gallery]").forEach(function (g) { g.hidden = g.getAttribute("data-gallery") !== c; });
       $$("[data-variant-block]").forEach(function (g) { g.hidden = g.getAttribute("data-variant-block") !== c; });
@@ -285,19 +376,27 @@
     }
     $$("[data-variant]").forEach(function (b) { b.addEventListener("click", function () { setVariant(b.getAttribute("data-variant")); }); });
     var startC = new URLSearchParams(location.search).get("c");
-    if (startC && P.v[startC]) setVariant(startC);
+    updateQuestion();
+    if (startC) setVariant(startC);
 
     var sizesRow = $(".sizes-row");
     $$("[data-size]").forEach(function (b) {
       b.addEventListener("click", function () {
         sel.size = b.getAttribute("data-size");
+        var sizeUrl = new URL(location.href);
+        if (sel.size === "help") sizeUrl.searchParams.delete("size");
+        else sizeUrl.searchParams.set("size", sel.size);
+        history.replaceState(null, "", sizeUrl);
+        updateQuestion();
         $$("[data-size]").forEach(function (x) { var on = x === b; x.classList.toggle("is-on", on); x.setAttribute("aria-checked", on); });
         sizesRow.classList.remove("is-invalid");
         $("[data-add-msg]").textContent = "";
       });
     });
+    var requested = new URLSearchParams(location.search).get("size");
+    if (P.z.includes(requested)) $('[data-size="' + requested + '"]').click();
     $$("[data-length]").forEach(function (b) {
-      b.addEventListener("click", function () { sel.length = b.getAttribute("data-length"); $$("[data-length]").forEach(function (x) { x.classList.toggle("is-on", x === b); }); });
+      b.addEventListener("click", function () { sel.length = b.getAttribute("data-length"); updateQuestion(); $$("[data-length]").forEach(function (x) { x.classList.toggle("is-on", x === b); }); });
     });
     function addCurrent() {
       if (!sel.size) {
@@ -331,16 +430,47 @@
   $$("[data-add-look]").forEach(function (b) {
     b.addEventListener("click", function () {
       var items = JSON.parse(b.getAttribute("data-add-look")).filter(function (it) { return CAT[it.id]; });
+      // Выбранный размер сохраняется и при добавлении всего образа.
+      items.forEach(function (item) {
+        if (prod && item.id === pid && item.color === sel.color) {
+          item.size = sel.size;
+          item.length = sel.length;
+        }
+      });
       add(items);
       goal("look_add");
     });
   });
 
   /* ---------- формы ---------- */
+  // На статической витрине посетитель сам открывает и отправляет письмо.
+  function clearDraft(form) {
+    var draft = form && $("[data-draft]", form);
+    if (draft) draft.remove();
+  }
+  function prepareLetter(form, data, msg) {
+    var order = data.get("type") === "order";
+    var subject = order ? "Запрос на покупку" : "Вопрос о модели";
+    var products = order ? JSON.parse(data.get("items")).map(function (item) {
+      return [item.title, item.article, item.color, item.size, item.length, item.qty + " шт.", item.url].filter(Boolean).join(" · ");
+    }) : [data.get("source"), location.origin + P.u + "?c=" + sel.color];
+    var body = products.concat([data.get("comment"), data.get("name"), data.get("phone"), data.get("city"), data.get("delivery")]).filter(Boolean).join("\r\n");
+    var url = "mailto:" + SITE.email + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body);
+    var draft = document.createElement("div");
+    draft.dataset.draft = "";
+    draft.className = "draft";
+    draft.innerHTML = '<p>Отправьте письмо на ' + esc(SITE.email) + '</p>' +
+      '<textarea readonly rows="5" aria-label="Текст письма"></textarea>' +
+      (url.length <= 1900 ? '<a class="btn btn--ghost btn--block">Открыть в почте</a>' : '<p>Скопируйте текст в письмо.</p>');
+    $("textarea", draft).value = body;
+    if ($("a", draft)) $("a", draft).href = url;
+    msg.textContent = "";
+    msg.after(draft);
+    draft.scrollIntoView({ block: "nearest" });
+  }
   function phoneOk(v) { return v.replace(/\D/g, "").length >= 10; }
   $$("[data-form]").forEach(function (form) {
-    var phone = $('[name="phone"]', form);
-    if (phone) phone.addEventListener("focus", function () { if (!phone.value) phone.value = "+7 "; });
+    if (SITE.preview) form.addEventListener("input", function () { clearDraft(form); });
     form.addEventListener("submit", function (e) {
       e.preventDefault();
       var msg = $("[data-form-msg]", form);
@@ -369,6 +499,11 @@
           return { article: p.a, title: p.t, color: p.v[l.color].n, size: sizeLabel(l.size) || "не выбран", length: l.length, qty: l.qty, price: p.p, url: location.origin + p.u + "?c=" + l.color };
         })));
       }
+      if (SITE.preview && (type === "question" || type === "order")) {
+        clearDraft(form);
+        prepareLetter(form, data, msg);
+        return;
+      }
       var btn = $('[type="submit"]', form);
       btn.disabled = true;
       msg.className = "form__msg"; msg.textContent = "Отправляем…";
@@ -392,7 +527,7 @@
         .catch(function () {
           btn.disabled = false;
           msg.className = "form__msg is-err";
-          msg.innerHTML = (SITE.preview ? "Это демо-версия сайта: заявки начнут приходить после переноса на хостинг. Пока позвоните:" : "Не удалось отправить. Позвоните нам:") + " <a href=\"tel:" + SITE.phoneHref + "\">" + esc(SITE.phone) + "</a>";
+          msg.innerHTML = (SITE.preview ? "Свяжитесь с бутиком по телефону" : "Не удалось отправить. Позвоните нам") + " <a href=\"tel:" + SITE.phoneHref + "\">" + esc(SITE.phone) + "</a>";
         });
     });
   });
