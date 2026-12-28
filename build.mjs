@@ -3,6 +3,7 @@
 import fs from "fs";
 import path from "path";
 import sharp from "sharp";
+import { collectionData } from "./tools/collection-data.mjs";
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1");
 const DIST = path.join(ROOT, "dist");
@@ -14,10 +15,15 @@ const brandLogo = fs.readFileSync(path.join(ROOT, "src/brand/ania-schierholt-log
   .replace("<svg ", '<svg class="logo__mark" role="img" aria-hidden="true" focusable="false" ');
 const { looks } = read("data/looks.json");
 const ed = read("data/editorial.json"); // первый экран, философия бренда, материалы, капсулы
-const newCollections = fs.existsSync(path.join(ROOT, "data/new-collections.json")) ? read("data/new-collections.json") : {};
+const collectionModels = read("data/collection-models.json");
+Object.assign(cat.colors, collectionModels.colors);
+const { seasons, byArticle: seasonModels } = collectionData({
+  photos: read("data/new-collections.json"), summerLooks: read("data/summer-looks.json"),
+  winterLooks: looks, models: collectionModels.models, colors: cat.colors,
+});
 const VERSION = Date.now().toString(36);
 // BASE — подпапка, если сайт лежит не в корне домена (демо на GitHub Pages: BASE=/ania-schierholt-perm).
-// В этом режиме сайт закрыт от индексации, а форма предупреждает, что заявки не отправляются.
+// На GitHub Pages нет PHP. Вопросы о товарах и запросы из корзины можно подготовить для почты.
 const BASE = (process.env.BASE || "").replace(/\/$/, "");
 const PREVIEW = !!BASE;
 
@@ -48,14 +54,20 @@ const usedImg = new Set(); // всё, что сгенерировано в эт�
 async function img(srcRel, widths, crop) {
   const key = srcRel + widths.join() + (crop || "");
   if (imgCache.has(key)) return imgCache.get(key);
-  const src = path.join(ROOT, "_source/raw", srcRel + ".jpg");
+  const fromBank = srcRel.endsWith(".webp");
+  const src = fromBank ? path.join(ROOT, "src/collection-img", srcRel) : path.join(ROOT, "_source/raw", srcRel + ".jpg");
   const full = await sharp(src).metadata();
   const box = crop && { left: Math.round(crop[0] * full.width), top: Math.round(crop[1] * full.height), width: Math.round(crop[2] * full.width), height: Math.round(crop[3] * full.height) };
   const meta = box || full;
-  const base = srcRel.replace(/\//g, "-") + (box ? `-c${box.left}x${box.top}` : "");
+  const base = srcRel.replace(/\.webp$/, "").replace(/\//g, "-") + (box ? `-c${box.left}x${box.top}` : "");
   const out = [];
   for (const w of widths) {
     const width = Math.min(w, meta.width);
+    if (out.some((o) => o.w === width)) continue;
+    if (fromBank && width === meta.width) {
+      out.push({ url: "/collection-img/" + srcRel, w: width });
+      continue;
+    }
     const rel = `img/${base}-${width}.webp`;
     const dest = path.join(DIST, rel);
     if (!fs.existsSync(dest) || fs.statSync(dest).mtimeMs < fs.statSync(src).mtimeMs) {
@@ -85,47 +97,68 @@ const picture = (im, alt, { sizes = "(max-width: 700px) 50vw, 25vw", eager = fal
 const typeCat = Object.fromEntries(cat.categories.map((c) => [c.type, c]));
 const colorName = (c) => cat.colors[c]?.name || c;
 const colorShort = (c) => cat.colors[c]?.short || cat.colors[c]?.name || c;
-const deToId = Object.fromEntries(Object.entries(cat.colors).map(([id, c]) => [c.de.toLowerCase(), id]));
 
-const products = cat.products.map((p) => {
-  const id = `${p.type}-${p.model}-${p.fabric}`.toLowerCase();
+// Для общей модели подборка бутика и сезон открывают одну страницу с одним ключом корзины.
+typeCat.SH = typeCat.TO;
+typeCat.OV = { id: "kombinezony", name: "Комбинезоны", seoTitle: "Женские комбинезоны Ania Schierholt" };
+const categories = ["JA", "BL", "MA", "WE", "KL", "RO", "TO", "PU", "OV", "HO"].map((type) => typeCat[type]);
+const models = new Map(cat.products.map((p) => [`${p.type} ${p.model}/${p.fabric}`, p]));
+for (const [article, p] of seasonModels) {
+  const stock = models.get(article);
+  if (stock) {
+    for (const v of stock.variants) {
+      if (!p.variants.some((x) => x.color === v.color)) throw new Error(`Нет цвета ${v.color} для ${article} в коллекции`);
+    }
+    p.collections.unshift("shop");
+  }
+  models.set(article, { ...stock, ...p });
+}
+const products = Array.from(models, ([article, p]) => {
+  const id = (p.photoCode || `${p.type}-${p.model}-${p.fabric}`).toLowerCase();
   const category = typeCat[p.type];
+  const slug = p.photoCode ? id : `${category.id}-${p.model}-${p.fabric}`;
+  const sizesKnown = !p.season && !!p.sizesRu?.length;
   return {
-    ...p,
-    id,
-    article: `${p.type} ${p.model}/${p.fabric}`,
-    category,
-    slug: `${category.id}-${p.model}-${p.fabric}`,
-    url: `/product/${category.id}-${p.model}-${p.fabric}/`,
-    price: p.price ?? null,
-    sizesKnown: !!p.sizesRu?.length,
-    sizesDe: (p.sizesRu?.length ? p.sizesRu.map((ru) => site.sizes.find((de) => Number(site.sizeRu[de]) === Number(ru))).filter(Boolean) : site.sizes),
+    ...p, id, article, category, slug, url: `/product/${slug}/`,
+    price: p.price ?? null, sizesKnown,
+    sizesDe: sizesKnown ? site.sizes.filter((de) => p.sizesRu.some((ru) => Number(ru) === Number(site.sizeRu[de]))) : site.sizes,
     variants: p.variants.map((v) => ({ ...v, looks: [], images: [] })),
   };
-}).sort((a, b) => cat.categories.indexOf(a.category) - cat.categories.indexOf(b.category)); // «Все» — в порядке категорий
-const byArticle = new Map(); // "HO 3389/69 anthra" → [product, variant]
-for (const p of products) for (const v of p.variants) byArticle.set(`${p.article} ${v.color}`, [p, v]);
+});
+if (new Set(products.map((p) => p.url)).size !== products.length) throw new Error("Повтор адреса карточки");
+// Сначала новые сезоны. У моделей из прежней подборки в интерфейсе нет года.
+const seasonOrder = (p) => p.season ? seasons.indexOf(p.season) : seasons.length;
+products.sort((a, b) => seasonOrder(a) - seasonOrder(b) || categories.indexOf(a.category) - categories.indexOf(b.category));
+const byArticle = new Map();
+for (const p of products) for (const v of p.variants) byArticle.set(`${p.article} ${cat.colors[v.color].de}`, { p, v });
 
-// «HO 3389/69 Anthra» → { p, v }; where — для предупреждения, если артикула нет в каталоге
-const resolveItems = (list, where) => list.map((a) => {
-  const m = a.match(/^(\w+ \d+\/\d+) (\w+)$/);
-  const hit = m && byArticle.get(`${m[1]} ${deToId[m[2].toLowerCase()]}`);
-  return hit ? { p: hit[0], v: hit[1] } : null;
-}).filter(Boolean);
-const lookList = looks.map((l, i) => ({ ...l, n: i + 1, items: resolveItems(l.items, l.id) }));
-const activeLooks = lookList.filter((l) => l.items.length);
-for (const l of lookList) for (const it of l.items) it.v.looks.push(l);
+const resolveItems = (list) => list.map((a) => byArticle.get(a)).filter(Boolean);
+for (const season of seasons) {
+  season.products = products.filter((p) => p.season === season);
+  for (const l of season.frames) {
+    l.outfits = l.outfits.map((refs) => {
+      const items = resolveItems(refs);
+      if (items.length !== refs.length) throw new Error(`Не все вещи найдены для ${l.image}`);
+      return items;
+    });
+    l.items = [...new Set(l.outfits.flat())];
+    for (const it of l.items) it.v.looks.push(l);
+  }
+}
+const lookList = seasons.find((s) => s.id === "fw26").frames;
 const lookById = (id) => lookList.find((l) => l.id === id) || console.warn("! образ не найден:", id);
-const capsules = ed.capsules.map((c) => ({ ...c, url: `/capsules/${c.id}/`, cover: lookById(c.cover), looks: c.looks.map(lookById).filter((l) => l?.items.length), items: resolveItems(c.items, c.id) })).filter((c) => c.items.length);
-const materials = ed.materials.items.map((m) => ({ ...m, item: resolveItems([m.item], "материалы")[0] }));
+const capsules = ed.capsules.map((c) => ({ ...c, url: `/capsules/${c.id}/`, cover: lookById(c.cover), looks: c.looks.map(lookById).filter((l) => l?.items.length), items: resolveItems(c.items) })).filter((c) => c.items.length);
+const materials = ed.materials.items.map((m) => ({ ...m, item: resolveItems([m.item])[0] }));
 
 async function prepareImages() {
-  for (const l of lookList) l.img = await img(l.image, LOOK_W);
+  for (const season of seasons) for (const l of season.frames) {
+    l.img = await img(l.image, l.image.endsWith(".webp") ? [480, 880, Infinity] : LOOK_W);
+  }
   ed.hero.img = await img(ed.hero.image, LOOK_W);
   for (const m of materials) m.img = await img(m.image, [480, 760], m.crop);
   for (const p of products)
     for (const v of p.variants) {
-      // сначала образы, где вещей меньше (сама вещь виднее); cover в products.json — ручной выбор обложки
+      // Сначала образы с меньшим числом вещей, если не выбрана обложка.
       v.looks.sort((x, y) => (y.id === v.cover) - (x.id === v.cover) || x.items.length - y.items.length || x.n - y.n);
       // pack — предметное фото или список ракурсов (первый — обложка карточки)
       for (const pk of [].concat(v.pack || [])) v.images.push(await img(pk, PACK_W));
@@ -135,12 +168,14 @@ async function prepareImages() {
 }
 
 // ---------- общий шаблон ----------
-const nav = [
+const shopNav = [
   ["/catalog/", "Каталог"],
   ["/collections/", "Коллекции"],
   ["/accessories/", "Аксессуары"],
   ["/shoes/", "Обувь"],
   ["/capsules/", "Капсулы"],
+];
+const infoNav = [
   ["/about/", "О бренде"],
   ["/boutique/", "Бутик"],
 ];
@@ -154,6 +189,10 @@ const metrika = site.metrikaId
   : "";
 
 function layout({ title, desc, path: pagePath, body, og, jsonld = [], main = "" , noindex = false}) {
+  const navLinks = (links) => links.map(([href, label]) => {
+    const active = pagePath.startsWith(href) || (href === "/catalog/" && pagePath.startsWith("/product/"));
+    return `<a href="${href}"${active ? ' aria-current="page"' : ""}>${label}</a>`;
+  }).join("");
   const canonical = site.domain + pagePath;
   const ogImg = site.domain + (og || "/img/og.jpg");
   const ld = jsonld.map((j) => `<script type="application/ld+json">${JSON.stringify(j)}</script>`).join("");
@@ -188,9 +227,9 @@ ${metrika}
 <header class="header" data-header><div class="wrap header__in">
   <button class="burger" type="button" aria-label="Меню" aria-expanded="false" data-burger><span></span><span></span></button>
   <nav class="nav" aria-label="Основное меню" data-nav>
-    ${nav.map(([h, t]) => `<a href="${h}"${pagePath.startsWith(h) ? ' aria-current="page"' : ""}>${t}</a>`).join("")}
+    ${navLinks(shopNav)}
+    <div class="nav__mobile-info">${navLinks(infoNav)}</div>
     <div class="nav__mobile-extra">
-      <a href="/looks/">Образы</a>
       <a href="/delivery/">Доставка и оплата</a>
       <a href="tel:${site.phoneHref}" data-goal="phone_click">${esc(site.phone)}</a>
       ${messengerLinks()}
@@ -202,6 +241,7 @@ ${metrika}
     <span class="logo__sub">Бутик в Перми</span>
   </a>
   <div class="header__actions">
+    <nav class="nav nav--info" aria-label="О марке и бутике">${navLinks(infoNav)}</nav>
     <a class="header__phone" href="tel:${site.phoneHref}" data-goal="phone_click">${esc(site.phone)}</a>
     <button class="icon-btn search-btn" type="button" aria-label="Поиск" data-search-open>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
@@ -219,11 +259,11 @@ ${body}
   <div class="footer__grid">
     <div>
       <div class="logo logo--brand logo--footer" role="img" aria-label="${esc(site.shopName)}">${brandLogo}<span class="logo__sub">Бутик в Перми</span></div>
-      <p class="footer__text">Монобрендовый бутик немецкой женской одежды ${esc(site.brand)}. Представленные вещи можно посмотреть в Перми; размер подтвердит консультант.</p>
+      <p class="footer__text">Монобрендовый бутик немецкой женской одежды ${esc(site.brand)}. Перед примеркой уточните у консультанта наличие модели в вашем размере.</p>
     </div>
     <div>
       <h3 class="footer__h">Каталог</h3>
-      ${cat.categories.filter((c) => products.some((p) => p.category === c)).map((c) => `<a href="/catalog/${c.id}/">${esc(c.name)}</a>`).join("")}
+      ${categories.filter((c) => products.some((p) => p.category === c)).map((c) => `<a href="/catalog/${c.id}/">${esc(c.name)}</a>`).join("")}
       <a href="/accessories/">Аксессуары</a>
       <a href="/shoes/">Обувь</a>
       <a href="/collections/">Коллекции бренда</a>
@@ -232,7 +272,6 @@ ${body}
       <h3 class="footer__h">Покупателям</h3>
       <a href="/about/">О бренде</a>
       <a href="/capsules/">Капсулы</a>
-      <a href="/looks/">Образы</a>
       <a href="/delivery/">Доставка, оплата, возврат</a>
       <a href="/delivery/#sizes">Таблица размеров</a>
       <a href="/boutique/">Бутик и контакты</a>
@@ -259,10 +298,10 @@ ${body}
 
 <div class="search" data-search hidden>
   <div class="search__bg" data-search-close></div>
-  <div class="search__panel" role="dialog" aria-modal="true" aria-label="Поиск по коллекции">
+  <div class="search__panel" role="dialog" aria-modal="true" aria-label="Поиск по каталогу">
     <div class="wrap">
       <div class="search__bar">
-        <input type="search" data-search-input placeholder="Жакет, брюки, антрацит, HO 3389…" aria-label="Поиск по коллекции" autocomplete="off">
+        <input type="search" data-search-input placeholder="Жакет, брюки, антрацит, HO 3389…" aria-label="Поиск по каталогу" autocomplete="off">
         <button type="button" class="icon-btn" data-search-close aria-label="Закрыть поиск">✕</button>
       </div>
       <div class="search__hint" data-search-hint>
@@ -280,6 +319,7 @@ ${body}
     <div class="drawer__head"><b>Ваш выбор</b><button type="button" class="icon-btn" data-drawer-close aria-label="Закрыть">✕</button></div>
     <div class="drawer__body" data-drawer-body></div>
     <div class="drawer__foot">
+      <p class="note">Выберите размеры в корзине. Наличие и цену уточнит консультант.</p>
       <a class="btn btn--dark btn--block" href="/cart/">Оформить запрос</a>
       <button type="button" class="btn btn--ghost btn--block" data-drawer-close>Продолжить выбор</button>
       <button type="button" class="link link--sm drawer__clear" data-cart-clear>Очистить корзину</button>
@@ -292,7 +332,7 @@ ${body}
   <button type="button" class="btn btn--dark btn--sm" data-cookie-ok>Понятно</button>
 </div>
 
-<script>window.SITE=${JSON.stringify({ base: BASE, preview: PREVIEW, metrikaId: site.metrikaId ? Number(site.metrikaId) : null, phone: site.phone, phoneHref: site.phoneHref, sizes: site.sizes, sizeRu: site.sizeRu })};</script>
+<script>window.SITE=${JSON.stringify({ base: BASE, preview: PREVIEW, email: site.email, metrikaId: site.metrikaId ? Number(site.metrikaId) : null, phone: site.phone, phoneHref: site.phoneHref, sizes: site.sizes, sizeRu: site.sizeRu })};</script>
 <script src="/assets/catalog.js?v=${VERSION}" defer></script>
 <script src="/assets/app.js?v=${VERSION}" defer></script>
 </body>
@@ -308,13 +348,14 @@ function card(p, opts = {}) {
   const href = opts.color ? `${p.url}?c=${v.color}` : p.url;
   const [a] = v.images;
   const colors = p.variants.map((x) => x.color);
-  return `<article class="card" data-card data-colors="${colors.join(" ")}" data-short="${p.short ? 1 : 0}" data-coll="${p.collections.join(" ")}" data-price="${p.price || ""}">
+  return `<article class="card" data-card="${p.id}">
   <a class="card__media" href="${href}">
     ${a ? picture(a, `${p.title} ${p.article}, ${colorName(v.color)}`, { sizes: opts.sizes || "(max-width: 900px) 50vw, 33vw" }) : ""}
   </a>
   <div class="card__body">
     <h3 class="card__title"><a href="${href}">${esc(p.title)}</a></h3>
     <div class="card__meta"><span class="card__price">${priceText(p)}</span><span class="card__sw">${colors.map((c) => swatch(c)).join("")}</span></div>
+    ${p.season ? `<p class="card__opt">${p.season.title}</p>` : ""}
     ${p.short ? '<p class="card__opt">есть укороченные</p>' : ""}
   </div>
 </article>`;
@@ -357,9 +398,9 @@ function callbackForm(source, title = "Нужна консультация?", te
 const mapEmbed = (address, title) => `<div class="map"><iframe title="${esc(title)}" src="https://yandex.ru/map-widget/v1/?text=${encodeURIComponent(address)}&amp;z=16" loading="lazy" allowfullscreen></iframe><a class="map__link" href="https://yandex.ru/maps/?text=${encodeURIComponent(address)}" target="_blank" rel="noopener noreferrer">Открыть в Яндекс Картах ↗</a></div>`;
 
 const sizeTable = `<div class="table-wrap"><table class="sizes">
-  <thead><tr><th>Российский размер</th>${site.sizes.map((s) => `<th>${site.sizeRu[s]}</th>`).join("")}</tr></thead>
+  <thead><tr><th>Размер бренда (DE)</th>${site.sizes.map((s) => `<th>${s}</th>`).join("")}</tr></thead>
   <tbody>
-    <tr><th>Размер бренда (DE)</th>${site.sizes.map((s) => `<td>${s}</td>`).join("")}</tr>
+    <tr><th>Российский размер</th>${site.sizes.map((s) => `<td>${site.sizeRu[s]}</td>`).join("")}</tr>
     <tr><th>Обхват груди, см</th>${[80, 84, 88, 92, 96, 100, 104].map((x) => `<td>${x}</td>`).join("")}</tr>
     <tr><th>Обхват талии, см</th>${[64, 68, 72, 76, 80, 84, 88].map((x) => `<td>${x}</td>`).join("")}</tr>
     <tr><th>Обхват бёдер, см</th>${[90, 94, 97, 100, 103, 106, 110].map((x) => `<td>${x}</td>`).join("")}</tr>
@@ -382,9 +423,9 @@ const ldStore = {
 
 const faq = [
   ["Как оплатить заказ?", "На сайте оплачивать ничего не нужно. После вашего запроса консультант перезвонит, подтвердит наличие и размер и предложит удобный способ оплаты. В бутике можно оплатить на месте после примерки."],
-  ["Можно ли сначала примерить?", `Да. Отметьте в запросе «примерка в бутике» — мы отложим вещи в нужных размерах, и вы примерите их в ${site.mall} (${site.addressShort}).`],
+  ["Можно ли сначала примерить?", `Да. Отметьте в запросе «Примерка и самовывоз в бутике». Консультант проверит наличие и согласует с вами примерку в ${site.mall} (${site.addressShort}).`],
   ["Отправляете ли вы в другие города?", "Да, отправляем по всей России. Способ и стоимость доставки консультант рассчитает при звонке."],
-  ["Как подобрать размер?", "У бренда немецкая размерная сетка, на сайте рядом с российским размером указан немецкий: 44 RU — это 38 DE. Таблица — на странице «Доставка и оплата». Если сомневаетесь, отметьте «помочь с размером» — консультант уточнит ваши параметры и посадку модели."],
+  ["Как подобрать размер?", "В карточке первым указан размер бренда, под ним — российский. Например, 38 DE соответствует 44 RU. Наличие нужного размера уточнит консультант. Если сомневаетесь, выберите «Помочь с размером»."],
   ["Почему не указаны цены?", "Цены появятся на сайте в ближайшее время. Пока консультант сообщит актуальную стоимость при звонке — это займёт пару минут."],
   ["Можно ли вернуть вещь?", "Да, при покупке с доставкой вещь надлежащего качества можно вернуть в течение 7 дней после получения, если сохранены товарный вид и ярлыки. Подробности — на странице «Доставка и оплата»."],
 ];
@@ -417,9 +458,9 @@ const dnaList = `<ol class="dna">${ed.dna.map(([t, d]) => `<li><b>${esc(t)}</b><
 
 function pageHome() {
   const L = (n) => lookList.find((l) => l.n === n);
-  const featured = products.slice(0, 6);
-  const editorial = activeLooks.slice(0, 2);
-  const lookFeed = activeLooks.slice(0, 4);
+  const featured = ["JA", "BL", "WE", "KL", "RO", "HO"].map((type) => products.find((p) => p.type === type)).filter(Boolean);
+  const editorial = [seasons[0].frames[2], seasons[1].frames[0]];
+  const lookFeed = lookList.slice(0, 4);
   const body = `
 <section class="hero">
   <div class="hero__media">${picture(ed.hero.img, "Образ Ania Schierholt в светлой блузе", { sizes: "100vw", eager: true })}</div>
@@ -448,19 +489,19 @@ function pageHome() {
 ${materialsBlock()}
 
 <section class="section section--tint"><div class="wrap">
-  <div class="section__head"><div><p class="kicker">Каталог</p><h2 class="h2">Выберите свой образ</h2></div><a class="link" href="/catalog/">Все модели с карточками · ${products.length}</a></div>
+  <div class="section__head"><div><p class="kicker">Каталог</p><h2 class="h2">Женская одежда</h2></div><a class="link" href="/catalog/">Все модели · ${products.length}</a></div>
   <div class="grid">${featured.map((p) => card(p)).join("")}</div>
 </div></section>
 
 <section class="section"><div class="wrap">
   <div class="editorial">
-    ${editorial.map((l) => `<a class="editorial__img" href="/looks/#${l.id}">${picture(l.img, `Образ ${l.n}: ${l.items.map((it) => it.p.title).join(", ")}`, { sizes: "(max-width: 700px) 100vw, 50vw" })}</a>`).join("")}
+    ${editorial.map((l) => `<a class="editorial__img" href="${l.season.url}#${l.id}">${picture(l.img, `${l.season.title}, образ ${l.n}`, { sizes: "(max-width: 700px) 100vw, 50vw" })}</a>`).join("")}
   </div>
   <div class="editorial__txt">
-    <p class="kicker">Лукбук</p>
-    <h2 class="h2">${activeLooks.length} образов</h2>
-    <p class="lead">В каждом образе показаны вещи, отмеченные для бутика. Размер уточнит консультант.</p>
-    <a class="btn btn--ghost" href="/looks/">Смотреть лукбук</a>
+    <p class="kicker">Коллекции</p>
+    <h2 class="h2">Готовые образы</h2>
+    <p class="lead">Посмотрите, как сочетаются вещи. Можно выбрать одну модель или добавить в корзину весь образ.</p>
+    <a class="btn btn--ghost" href="/collections/">Смотреть коллекции</a>
   </div>
 </div></section>
 
@@ -470,14 +511,14 @@ ${materialsBlock()}
     <p class="kicker">Бутик в Перми</p>
     <h2 class="h2">Приходите на примерку</h2>
     <p class="lead">${esc(site.address)}${site.addressFloor ? ", " + esc(site.addressFloor) : ""}<br>${esc(site.hours)}</p>
-    <p>Отложим вещи в ваших размерах: вы примерите их в спокойной обстановке, а консультант поможет собрать капсулу под ваш гардероб.</p>
+    <p>Консультант проверит наличие вещей в вашем размере, подготовит их к примерке и поможет собрать капсулу.</p>
     <div class="btn-row"><a class="btn btn--dark" href="#consult">Записаться на примерку</a><a class="btn btn--ghost" href="/boutique/">Как добраться</a></div>
     <p class="note">Доставка по России · Оплата после разговора с консультантом</p>
   </div>
 </div></section>
 ${callbackForm("Главная", "Персональная консультация", "Оставьте телефон — консультант бутика подберёт размер, соберёт капсулу и пришлёт фото вещей в мессенджер.")}`;
   write("index.html", layout({
-    title: `${site.shopName} — женская одежда в наличии, бутик в ${site.mall}`,
+    title: `${site.shopName} — женская одежда, бутик в ${site.mall}`,
     desc: `Бутик ${site.brand} в Перми, ${site.mall}. Костюмы, брюки, жакеты, блузы, пальто, стёганые жилеты. Примерка в бутике, доставка по России.`,
     path: "/",
     body,
@@ -533,8 +574,8 @@ function pageCapsule(c) {
   <div class="grid">${c.items.map(({ p, v }) => card(p, { color: v.color })).join("")}</div>
 </div></section>
 <section class="section section--tint"><div class="wrap">
-  <div class="section__head"><div><p class="kicker">Как носить</p><h2 class="h2">Образы капсулы</h2></div><a class="link" href="/looks/">Весь лукбук</a></div>
-  <div class="strip">${c.looks.map((l) => `<a class="strip__item" href="/looks/#${l.id}">${picture(l.img, `Образ ${l.n}`, { sizes: "(max-width: 700px) 45vw, 20vw" })}<span>Образ ${l.n} · ${nItems(l.items.length)}</span></a>`).join("")}</div>
+  <div class="section__head"><div><p class="kicker">Как носить</p><h2 class="h2">Образы капсулы</h2></div><a class="link" href="${c.cover.season.url}">Вся коллекция</a></div>
+  <div class="strip">${c.looks.map((l) => `<a class="strip__item" href="${l.season.url}#${l.id}">${picture(l.img, `Образ ${l.n}`, { sizes: "(max-width: 700px) 45vw, 20vw" })}<span>Образ ${l.n} · ${nItems(l.items.length)}</span></a>`).join("")}</div>
 </div></section>
 <section class="section"><div class="wrap">
   <div class="section__head"><h2 class="h2">Другие капсулы</h2></div>
@@ -543,7 +584,7 @@ function pageCapsule(c) {
 ${callbackForm("Капсула: " + c.title, "Соберём эту капсулу под вас", "Оставьте телефон — консультант подберёт размеры, предложит сочетания и отложит вещи на примерку.")}`;
   write(`capsules/${c.id}/index.html`, layout({
     title: `${c.title} — капсула ${site.brand} | ${site.shopName}`,
-    desc: `${c.lead} ${nItems(c.items.length)} ${site.brand} в наличии в Перми, ${site.mall}. Примерка, доставка по России.`,
+    desc: `${c.lead} ${nItems(c.items.length)} ${site.brand}. Примерка в Перми, доставка по России.`,
     path: c.url,
     og: c.cover.img.src,
     body,
@@ -588,50 +629,57 @@ ${callbackForm("О бренде", "Персональная консультац
   }));
 }
 
-function catalogFilters(list) {
-  const colors = [...new Set(list.flatMap((p) => p.variants.map((v) => v.color)))];
-  const hasShort = list.some((p) => p.short);
-  return `<div class="filters" data-filters>
-    <div class="filters__group" role="group" aria-label="Цвет">
-      <button type="button" class="fchip is-on" data-color="">Все цвета</button>
-      ${colors.map((c) => `<button type="button" class="fchip" data-color="${c}">${swatch(c)}${esc(colorShort(c))}</button>`).join("")}
+const categoryPath = (c) => c ? `/catalog/${c.id}/` : "/catalog/";
+const catalogCategories = categories.filter((c) => products.some((p) => p.category === c));
+const modelCount = (n) => `${n} ${plural(n, "модель", "модели", "моделей")}`;
+const seasonLabel = (s) => s.title.replace(" — ", "–");
+
+function catalogFilters(category) {
+  const colors = [...new Set(products.flatMap((p) => p.variants.map((v) => v.color)))];
+  colors.sort((a, b) => colorName(a).localeCompare(colorName(b), "ru"));
+  const filter = (key, label, options) => `<label class="filter filter--${key}">
+    <span>${label}</span>
+    <select data-filter="${key}" aria-label="${label}">${options.map(([id, title]) =>
+      `<option value="${id}"${key === "category" && id === category?.id ? " selected" : ""}>${esc(title)}</option>`).join("")}</select>
+  </label>`;
+  return `<nav class="catalog-categories" aria-label="Категории одежды">
+    ${[null, ...catalogCategories].map((c) => `<a href="${categoryPath(c)}" data-category-link="${c?.id || ""}"${c === category ? ' aria-current="page"' : ""}>${c?.name || "Все модели"}</a>`).join("")}
+  </nav>
+  <div class="filters" data-filters>
+    ${filter("category", "Категория", [["", "Все модели"], ...catalogCategories.map((c) => [c.id, c.name])])}
+    ${filter("season", "Коллекция", [["", "Все коллекции"], ...seasons.map((s) => [s.id, seasonLabel(s)]), ["other", "Другие коллекции"]])}
+    ${filter("size", "Размер DE / RU", [["", "Все размеры"], ...site.sizes.map((s) => [s, `${s} DE / ${site.sizeRu[s]} RU`])])}
+    ${filter("color", "Цвет", [["", "Все цвета"], ...colors.map((c) => [c, colorShort(c)])])}
+    <div class="filters__summary">
+      <span data-count aria-live="polite"></span>
+      <a class="filters__reset" href="/catalog/" data-reset hidden>Сбросить всё</a>
     </div>
-    ${hasShort ? `<label class="check check--sm"><input type="checkbox" data-short-filter><span>Есть укороченная длина</span></label>` : ""}
-    <span class="filters__count" data-count></span>
   </div>`;
 }
 
 function pageCatalog(category) {
   const list = category ? products.filter((p) => p.category === category) : products;
   const title = category ? category.name : "Каталог";
-  const pagePath = category ? `/catalog/${category.id}/` : "/catalog/";
-  const cr = [["/", "Главная"], ["/catalog/", "Каталог"], ...(category ? [[pagePath, category.name]] : [])];
+  const pagePath = categoryPath(category);
+  const cr = [["/", "Главная"], ["/catalog/", "Каталог"], ...(category ? [[pagePath, title]] : [])];
   const body = `
 <div class="wrap">
   ${crumbs(cr)}
-  <div class="page-head">
-    <h1 class="h1 h1--page">${esc(category ? category.seoTitle : `${site.brand}: каталог`)}</h1>
-    <p class="lead">Здесь собраны модели с подробными карточками. Образы других коллекций смотрите в <a href="/collections/">лукбуках</a>. Наличие понравившейся вещи и её размер уточнит консультант.</p>
+  <div class="page-head catalog-head">
+    <h1 class="h1 h1--page">${esc(title)}</h1>
+    <a class="link" data-season-looks href="/collections/">Смотреть образы</a>
+    <p class="lead">Размеры указаны по сетке бренда. Наличие модели в выбранном цвете и размере уточнит консультант.</p>
   </div>
-  <nav class="cat-chips" aria-label="Категории">
-    <a href="/catalog/" class="chip${!category ? " is-on" : ""}">Все <sup>${products.length}</sup></a>
-    ${cat.categories.map((c) => ({ c, n: products.filter((p) => p.category === c).length })).filter((x) => x.n).map(({ c, n }) => `<a href="/catalog/${c.id}/" class="chip${category === c ? " is-on" : ""}">${esc(c.name)} <sup>${n}</sup></a>`).join("")}
-  </nav>
-  ${catalogFilters(list)}
+  ${catalogFilters(category)}
   <div class="grid" data-grid>${list.map((p) => card(p)).join("")}</div>
-  <p class="empty" data-empty hidden>По выбранным фильтрам ничего нет. <button type="button" class="link" data-reset>Сбросить фильтры</button></p>
+  <p class="empty" data-empty hidden>По вашему запросу моделей нет. <a class="link" href="/catalog/" data-reset>Сбросить фильтры</a></p>
 </div>
 <section class="section"><div class="wrap">${steps}</div></section>
-${callbackForm("Каталог: " + title, "Не нашли нужное?", "Расскажите, что ищете, — подберём из наличия в бутике и пришлём фото в мессенджер.")}`;
+${callbackForm("Каталог: " + title, "Не нашли нужное?", "Расскажите, что ищете. Консультант проверит наличие и пришлёт фото в мессенджер.")}`;
   write(pagePath.slice(1) + "index.html", layout({
-    title: category ? `${category.seoTitle} — купить в Перми` : `Каталог ${site.brand} — купить в Перми с доставкой по России`,
-    desc: category
-      ? `${category.seoTitle}: ${list.length} ${plural(list.length, "модель", "модели", "моделей")} в наличии в бутике в ${site.mall}, Пермь. Примерка, доставка по России, оплата после звонка консультанта.`
-      : `Каталог одежды ${site.brand} в Перми: брюки, жакеты, блузы, пальто и жилеты. Примерка в бутике, доставка по России.`,
-    path: pagePath,
-    body,
-    main: "page-catalog",
-    jsonld: [crumbsLd(cr)],
+    title: category ? `${category.seoTitle} — купить в Перми` : `Каталог ${site.brand} — женская одежда в Перми`,
+    desc: `${category?.seoTitle || "Одежда " + site.brand}. ${modelCount(list.length)}. Наличие нужного размера уточнит консультант бутика в Перми. Примерка и доставка по России.`,
+    path: pagePath, body, main: "page-catalog", jsonld: [crumbsLd(cr)],
   }));
 }
 
@@ -658,26 +706,41 @@ function pageComingSoon(pathname, title, description) {
   }));
 }
 
+function addLook(items) {
+  const payload = items.map(({ p, v }) => ({ id: p.id, color: v.color }));
+  return `<button type="button" class="btn btn--dark" data-add-look='${JSON.stringify(payload)}'>${items.length > 1 ? "Добавить весь образ в корзину" : "Добавить в корзину"}</button>`;
+}
+
 function lookBlock(l, currentId) {
+  const outfit = l.outfits.find((group) => group.some(({ p }) => p.id === currentId));
   return `<div class="look" id="${l.id}">
   <a class="look__img" href="${l.img.src}" data-zoom>${picture(l.img, `Образ ${l.n}: ${l.items.map((it) => it.p.title).join(", ")}`, { sizes: "(max-width: 700px) 100vw, 30vw" })}</a>
   <div class="look__body">
-    <p class="kicker">Образ ${l.n} · ${esc(cat.collections[l.collection].name)}</p>
+    <p class="kicker">Образ ${l.n} · ${esc(l.season.title)}</p>
     <ul class="look__items">
-      ${l.items.map(({ p, v }) => `<li${p.id === currentId ? ' class="is-current"' : ""}>
-        <a href="${p.url}?c=${v.color}" class="look__thumb">${v.images[0] ? picture(v.pack ? v.images[0] : v.images[0], p.title, { sizes: "80px" }) : ""}</a>
+      ${outfit.map(({ p, v }) => `<li${p.id === currentId ? ' class="is-current"' : ""}>
+        <a href="${p.url}?c=${v.color}" class="look__thumb">${picture(v.images[0], p.title, { sizes: "80px" })}</a>
         <div><a href="${p.url}?c=${v.color}">${esc(p.title)}</a><span>${esc(p.article)} · ${esc(colorShort(v.color))} · ${priceText(p)}</span></div>
       </li>`).join("")}
     </ul>
-    <button type="button" class="btn btn--dark" data-add-look='${JSON.stringify(l.items.map(({ p, v }) => ({ id: p.id, color: v.color })))}'>Добавить вещи из каталога</button>
+    ${addLook(outfit)}
     <p class="note">Размер для каждой вещи можно выбрать в корзине или уточнить с консультантом.</p>
   </div>
 </div>`;
 }
 
+function requestButton(label) {
+  return PREVIEW
+    ? `<button class="btn btn--dark btn--block" type="submit">Подготовить письмо</button>
+       <p class="note">Затем откройте письмо в почте и отправьте его в бутик.</p>`
+    : `<button class="btn btn--dark btn--block" type="submit">${label}</button>`;
+}
+
 function pageProduct(p) {
-  const cr = [["/", "Главная"], ["/catalog/", "Каталог"], [`/catalog/${p.category.id}/`, p.category.name], [p.url, p.title]];
-  const siblings = products.filter((x) => x.model === p.model && x.type === p.type && x !== p);
+  const season = p.season;
+  const categoryUrl = categoryPath(p.category);
+  const cr = [["/", "Главная"], ["/catalog/", "Каталог"], [categoryUrl, p.category.name], [p.url, p.title]];
+  const siblings = products.filter((x) => p.model && x.model === p.model && x.type === p.type && x !== p);
   const sameCat = products.filter((x) => x.category === p.category && x !== p && !siblings.includes(x)).slice(0, 3);
   const v0 = p.variants[0];
   const galleries = p.variants.map((v, i) => `<div class="gallery" data-gallery="${v.color}"${i ? " hidden" : ""}>
@@ -688,7 +751,14 @@ function pageProduct(p) {
     </div>`).join("");
 
   const altColors = (v) => v.alt.filter((c) => !p.variants.some((x) => x.color === c));
-  const looksHtml = p.variants.map((v, i) => `<div data-variant-block="${v.color}"${i ? " hidden" : ""}>${v.looks.length ? `<div class="looks-list">${v.looks.slice(0, 2).map((l) => lookBlock(l, p.id)).join("")}</div>` : `<p class="lead">Эта вещь легко сочетается с моделями из того же цвета — посмотрите <a class="link" href="/catalog/?color=${v.color}">всё в цвете «${esc(colorShort(v.color))}»</a>.</p>`}</div>`).join("");
+  const looksHtml = p.variants.map((v, i) => {
+    const paired = v.looks.filter((l) => l.items.length > 1).slice(0, 2);
+    const colorUrl = "/catalog/?color=" + v.color;
+    const content = paired.length
+      ? `<div class="looks-list">${paired.map((l) => lookBlock(l, p.id)).join("")}</div>`
+      : `<a class="link" href="${colorUrl}">Все модели в цвете «${esc(colorShort(v.color))}»</a>`;
+    return `<div data-variant-block="${v.color}"${i ? " hidden" : ""}>${content}</div>`;
+  }).join("");
 
   const body = `
 <div class="wrap">
@@ -696,11 +766,10 @@ function pageProduct(p) {
   <div class="product" data-product="${p.id}">
     <div class="product__media">${galleries}</div>
     <div class="product__info">
-      <p class="kicker">${esc(site.brand)} · ${p.collections.map((c) => esc(cat.collections[c].name)).join(" · ")}</p>
+      <p class="kicker">${esc(site.brand)}${season ? ` · <a href="${season.url}">${esc(season.title)}</a>` : ""}</p>
       <h1 class="h1 h1--product">${esc(p.title)}</h1>
-      <p class="product__art">Артикул ${esc(p.article)} <span data-color-name>· ${esc(colorName(v0.color))}</span></p>
+      <p class="product__art">${p.photoCode ? "Код по фото" : "Артикул"} ${esc(p.article)} <span data-color-name>· ${esc(colorName(v0.color))}</span></p>
       <p class="product__price">${priceText(p)}${p.price ? "" : '<span class="note">консультант сообщит стоимость при звонке</span>'}</p>
-      <p class="stock"><span class="dot"></span>Представлено в бутике в Перми</p>
 
       <div class="opt">
         <div class="opt__label">Цвет: <b data-color-label>${esc(colorName(v0.color))}</b></div>
@@ -710,10 +779,10 @@ function pageProduct(p) {
       </div>
 
       <div class="opt">
-        <div class="opt__label">Размер <span class="note">RU / DE</span><button type="button" class="link link--sm" data-modal-open="sizes">Таблица размеров</button></div>
-        <p class="note">${p.sizesKnown ? 'Отмеченные размеры указаны ниже. Наличие перед заказом подтвердит консультант.' : 'Выберите нужный размер. Его наличие подтвердит консультант при звонке.'}</p>
+        <div class="opt__label">Размер <span class="note">DE / RU</span><button type="button" class="link link--sm" data-modal-open="sizes">Таблица размеров</button></div>
+        <p class="note">Сверху указан размер бренда, снизу — российский. Наличие выбранного цвета и размера уточнит консультант.</p>
         ${p.sizesDe.length ? `<div class="opt__row sizes-row" role="radiogroup" aria-label="Размер">
-          ${p.sizesDe.map((s) => `<button type="button" class="size" data-size="${s}" role="radio" aria-checked="false">${site.sizeRu[s]}<small>${s}</small></button>`).join("")}
+          ${p.sizesDe.map((s) => `<button type="button" class="size" data-size="${s}" role="radio" aria-label="${s} DE, ${site.sizeRu[s]} RU" aria-checked="false">${s}<small>${site.sizeRu[s]}</small></button>`).join("")}
           <button type="button" class="size size--help" data-size="help" role="radio" aria-checked="false">Помочь с размером</button>
         </div>` : ''}
       </div>
@@ -751,12 +820,12 @@ function pageProduct(p) {
 </div>
 
 <section class="section section--tint"><div class="wrap">
-  <div class="section__head"><div><p class="kicker">Как носить</p><h2 class="h2">С чем сочетать</h2></div><a class="link" href="/looks/">Все образы</a></div>
+  <div class="section__head"><div><p class="kicker">Как носить</p><h2 class="h2">С чем сочетать</h2></div><a class="link" href="${season?.url || "/collections/"}">${season ? "Образы коллекции" : "Все коллекции"}</a></div>
   ${looksHtml}
 </div></section>
 
 ${sameCat.length ? `<section class="section"><div class="wrap">
-  <div class="section__head"><h2 class="h2">Ещё ${esc(p.category.name.toLowerCase())}</h2><a class="link" href="/catalog/${p.category.id}/">Смотреть все</a></div>
+  <div class="section__head"><h2 class="h2">Ещё ${esc(p.category.name.toLowerCase())}</h2><a class="link" href="${categoryUrl}">Смотреть все</a></div>
   <div class="grid">${sameCat.map((x) => card(x)).join("")}</div>
 </div></section>` : ""}
 
@@ -773,14 +842,14 @@ ${sameCat.length ? `<section class="section"><div class="wrap">
 <div class="modal" data-modal="ask" hidden><div class="modal__bg" data-modal-close></div><div class="modal__panel" role="dialog" aria-modal="true" aria-label="Вопрос о товаре">
   <button type="button" class="icon-btn modal__x" data-modal-close aria-label="Закрыть">✕</button>
   <h2 class="h2">Вопрос о модели</h2>
-  <p class="note">${esc(p.title)}, ${esc(p.article)}</p>
+  <p class="note" data-question-model>${esc(p.title)}, ${esc(p.article)}</p>
   <form class="form" data-form="question" data-source="Вопрос: ${esc(p.article)} ${esc(p.title)}" novalidate>
     <input type="text" name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
     <label class="field"><span>Имя</span><input name="name" autocomplete="given-name" required></label>
     <label class="field"><span>Телефон</span><input name="phone" type="tel" autocomplete="tel" inputmode="tel" required placeholder="+7"></label>
-    <label class="field"><span>Вопрос</span><textarea name="comment" rows="3" placeholder="Например: какая посадка на мой рост 168 см? Пришлите фото на модели."></textarea></label>
+    <label class="field"><span>Вопрос</span><textarea name="comment" rows="3" placeholder="Подойдёт ли эта модель на рост 168 см? Можно посмотреть дополнительные фото?"></textarea></label>
     <label class="check"><input type="checkbox" name="consent" value="1" required><span>Даю <a href="/soglasie/" target="_blank">согласие на обработку персональных данных</a></span></label>
-    <button class="btn btn--dark btn--block" type="submit">Отправить</button>
+    ${requestButton("Отправить")}
     <p class="form__msg" data-form-msg role="status"></p>
   </form>
 </div></div>`;
@@ -795,11 +864,11 @@ ${sameCat.length ? `<section class="section"><div class="wrap">
     image: p.variants.flatMap((v) => v.images.slice(0, 2).map((im) => site.domain + im.src)),
     color: p.variants.map((v) => colorName(v.color)).join(", "),
     category: p.category.name,
-    ...(p.price ? { offers: { "@type": "Offer", price: p.price, priceCurrency: "RUB", availability: "https://schema.org/InStock", url: site.domain + p.url } } : {}),
+    ...(p.price ? { offers: { "@type": "Offer", price: p.price, priceCurrency: "RUB", url: site.domain + p.url } } : {}),
   };
   write(`product/${p.slug}/index.html`, layout({
     title: `${p.title} ${site.brand} ${p.article} — купить в Перми`,
-    desc: `${p.title} ${site.brand}, артикул ${p.article}, ${p.variants.map((v) => colorName(v.color).toLowerCase()).join(", ")}. В наличии в Перми, ${site.mall}. Примерка, доставка по России, оплата после звонка.`,
+    desc: `${p.title} ${site.brand}, ${p.article}. ${season ? season.title + ". " : ""}Наличие нужного размера уточнит консультант. Примерка в Перми, доставка по России.`,
     path: p.url,
     og: v0.images[0]?.src,
     body,
@@ -808,70 +877,60 @@ ${sameCat.length ? `<section class="section"><div class="wrap">
   }));
 }
 
-function pageLooks() {
-  const cr = [["/", "Главная"], ["/looks/", "Образы"]];
-  const body = `<div class="wrap">
-  ${crumbs(cr)}
-  <div class="page-head"><h1 class="h1 h1--page">Образы Ania Schierholt</h1>
-  <p class="lead">${activeLooks.length} образов из лукбука ${esc(site.brand)} с отмеченными вещами бутика. Размеры уточнит консультант.</p></div>
-  <div class="looks-list looks-list--all">${activeLooks.map((l) => lookBlock(l)).join("")}</div>
-</div>`;
-  write("looks/index.html", layout({
-    title: `Образы ${site.brand} — лукбук | ${site.shopName}`,
-    desc: `Лукбук ${site.brand}: ${activeLooks.length} образов с отмеченными вещами бутика. Примерка в Перми или доставка по России.`,
-    path: "/looks/",
-    body,
-    main: "page-looks",
-    jsonld: [crumbsLd(cr)],
-  }));
+// В старых ссылках на образы сохраняем якорь и поддерживаем размещение в подпапке.
+function redirectLooks(from, to) {
+  write(from.slice(1) + "index.html", `<!doctype html><html lang="ru"><head>
+<meta charset="utf-8"><meta name="robots" content="noindex"><title>Образы коллекции</title>
+<link rel="canonical" href="${site.domain}${to}"></head>
+<body><a href="${to}">Перейти к коллекции</a>
+<script>location.replace(document.querySelector("a").href + location.hash);</script></body></html>`);
 }
 
-async function pageCollections() {
-  const definitions = [
-    { id: "ss27", title: "Весна — лето 2027", label: "SS27", count: 44 },
-    { id: "fw26", title: "Осень — зима 2026/27", label: "FW 26/27", count: 29 },
-    { id: "ss26", title: "Весна — лето 2026", label: "SS26", count: 46 },
-  ];
-  const collections = [];
-  for (const def of definitions) {
-    let frames;
-    if (def.id === "fw26") {
-      frames = [];
-      for (let n = 1; n <= 29; n++) {
-        const number = String(n).padStart(2, "0");
-        const rel = fs.existsSync(path.join(ROOT, `_source/raw/bank/aw26/aw26-p${number}-1.jpg`))
-          ? `bank/aw26/aw26-p${number}-1` : `aw26/aw26-p${number}-1`;
-        if (fs.existsSync(path.join(ROOT, `_source/raw/${rel}.jpg`))) {
-          const photo = await img(rel, [480, 960, 1440]);
-          frames.push({ src: photo.small, full: photo.src, name: `Образ ${n}` });
-        }
-      }
-    } else {
-      frames = (newCollections[def.id] || []).map((photo, i) => ({
-        src: `/collection-img/${photo.file}`, full: `/collection-img/${photo.file}`, name: `Образ ${i + 1}`,
-      }));
-    }
-    if (frames.length) collections.push({ ...def, frames });
-  }
-  const note = "Лукбуки показывают все образы коллекций. Некоторые вещи могут быть представлены в бутике. Наличие понравившейся модели, её размер и цену уточняйте у консультанта.";
-  const card = (c) => `<a class="collection-card" href="/collections/${c.id}/"><img src="${c.frames[0].src}" alt="${esc(c.title)}" loading="lazy"><span class="kicker">${esc(c.label)} · ${c.frames.length} образов</span><h2 class="h2">${esc(c.title)}</h2></a>`;
+function collectionFrame(l) {
+  const title = `Образ ${String(l.n).padStart(2, "0")}`;
+  return `<article id="${l.id}" class="collection-frame">
+    <a class="frame-photo" href="${l.img.src}" data-zoom aria-label="Увеличить фото · ${title}">
+      ${picture(l.img, `${l.season.title}, ${title.toLowerCase()}`, { sizes: "(max-width: 700px) 100vw, 50vw", eager: l.n === 1 })}</a>
+    <h2 class="h3">${title}</h2>
+    ${l.outfits.map((items, i) => `<div class="frame-outfit">
+      ${l.outfits.length > 1 ? `<h3 class="kicker">${i ? "Справа" : "Слева"}</h3>` : ""}
+      ${items.map(({ p, v }) => `<a class="frame-item" href="${p.url}?c=${v.color}"><span>${esc(p.title)}</span><span aria-hidden="true">→</span></a>`).join("")}
+      ${addLook(items)}
+    </div>`).join("")}
+  </article>`;
+}
+
+function pageCollections() {
   const cr = [["/", "Главная"], ["/collections/", "Коллекции"]];
+  const covers = seasons.map((s) => `<a class="collection-card" href="${s.url}">
+    ${picture(s.frames[0].img, s.title, { sizes: "(max-width: 600px) 100vw, 33vw" })}
+    <span class="kicker">${s.label} · ${modelCount(s.products.length)}</span><h2 class="h2">${s.title}</h2></a>`).join("");
   write("collections/index.html", layout({
-    title: `Коллекции ${site.brand} — лукбуки`, desc: `Актуальные лукбуки ${site.brand}: весна и лето 2026 и 2027, осень и зима 2026/27.`, path: "/collections/",
-    body: `<div class="wrap">${crumbs(cr)}<div class="page-head"><h1 class="h1 h1--page">Коллекции Ania Schierholt</h1><p class="lead">${esc(note)}</p></div><div class="collection-list">${collections.map(card).join("")}</div></div>`,
+    title: `Коллекции ${site.brand} — лукбуки`, desc: `Сезонные образы ${site.brand} в Перми.`, path: "/collections/",
+    body: `<div class="wrap">${crumbs(cr)}<div class="page-head"><h1 class="h1 h1--page">Коллекции Ania Schierholt</h1>
+      <p class="lead">Откройте лукбук сезона, чтобы подобрать вещи по отдельности или добавить в корзину весь образ.</p>
+      <a class="link" href="/catalog/">Все модели в каталоге</a></div><div class="collection-list">${covers}</div></div>`,
     main: "page-collections", jsonld: [crumbsLd(cr)],
   }));
-  for (const c of collections) {
-    const pathName = `/collections/${c.id}/`;
-    const trail = [...cr, [pathName, c.title]];
-    const gallery = c.frames.map((photo, i) => `<a class="collection-frame" href="${photo.full}" data-zoom aria-label="Увеличить ${esc(photo.name)}"><img src="${photo.src}" alt="${esc(`${c.title}, образ ${i + 1}`)}" loading="lazy" decoding="async"><span>${String(i + 1).padStart(2, "0")}</span></a>`).join("");
-    write(`collections/${c.id}/index.html`, layout({
-      title: `${c.title} ${site.brand} — лукбук`, desc: `${c.frames.length} образов коллекции ${c.title} бренда ${site.brand}.`, path: pathName,
-      og: c.frames[0].full,
-      body: `<div class="wrap">${crumbs(trail)}<div class="page-head"><p class="kicker">${esc(c.label)}</p><h1 class="h1 h1--page">${esc(c.title)}</h1><p class="lead">${esc(note)}</p><a class="link" href="/catalog/">Смотреть каталог</a></div><div class="collection-gallery">${gallery}</div></div>`,
-      main: "page-collections", jsonld: [crumbsLd(trail)],
+  for (const s of seasons) {
+    const trail = [...cr, [s.url, s.title]];
+    const more = seasons.filter((other) => other !== s).map((other) => `<a class="link" href="${other.url}">${other.title}</a>`);
+    write(s.url.slice(1) + "index.html", layout({
+      title: `${s.title} ${site.brand} — образы коллекции`, path: s.url,
+      desc: `Образы коллекции ${s.title} ${site.brand}. Выберите отдельную вещь или весь комплект.`, og: s.frames[0].img.src,
+      body: `<div class="wrap season">${crumbs(trail)}
+        <div class="page-head season-head">
+          <div><p class="kicker">${s.label} · ${modelCount(s.products.length)}</p><h1 class="h1 h1--page">${s.title}</h1></div>
+          <a class="btn btn--ghost" href="${s.catalogUrl}">Все товары коллекции</a>
+          <p class="lead">Выберите вещь под фото или добавьте весь образ и укажите размеры в корзине. Наличие уточнит консультант.</p>
+        </div>
+        <div class="collection-gallery">${s.frames.map(collectionFrame).join("")}</div>
+        <nav class="season-more" aria-label="Другие коллекции">${more.join("")}</nav>
+      </div>`, main: "page-collections", jsonld: [crumbsLd(trail)],
     }));
+    redirectLooks(s.url + "looks/", s.url);
   }
+  redirectLooks("/looks/", "/collections/fw26/");
 }
 
 function pageBoutique() {
@@ -892,7 +951,7 @@ function pageBoutique() {
         ${messengerLinks() ? `<dt>Мессенджеры</dt><dd class="footer__msg">${messengerLinks("chip")}</dd>` : ""}
       </dl>
       <h2 class="h3">Примерка по записи</h2>
-      <p>Выберите вещи на сайте и в запросе отметьте «примерка в бутике» — мы отложим нужные размеры, и к вашему приходу всё будет готово. Можно прийти и без записи.</p>
+      <p>В запросе отметьте «Примерка и самовывоз в бутике». Консультант проверит наличие и согласует с вами время примерки. Можно прийти и без записи.</p>
       <a class="btn btn--dark" href="/catalog/">Выбрать вещи для примерки</a>
     </div>
     ${mapEmbed(`${site.city}, ${site.street}, ${site.mall}`, 'Вектор Мода на карте: Ленина, 60')}
@@ -928,7 +987,7 @@ function pageDelivery() {
   ${steps}
   <h2 class="h3">Доставка</h2>
   <ul>
-    <li><b>Самовывоз и примерка в бутике</b> — ${esc(site.address)}. Отложим вещи к вашему приходу.</li>
+    <li><b>Самовывоз и примерка в бутике</b> — ${esc(site.address)}. После подтверждения наличия отложим вещи к вашему приходу.</li>
     <li><b>Доставка по Перми</b> — курьером в удобное время, условия уточнит консультант.</li>
     <li><b>Доставка по России</b> — отправляем транспортной компанией в любой город. Стоимость и сроки консультант рассчитает при звонке.</li>
   </ul>
@@ -959,7 +1018,7 @@ function pageCart() {
   const body = `<div class="wrap">
   ${crumbs([["/", "Главная"], ["/cart/", "Корзина"]])}
   <div class="page-head"><h1 class="h1 h1--page">Запрос на покупку</h1>
-  <p class="lead">Оплачивать на сайте ничего не нужно. Отправьте запрос — консультант перезвонит, подтвердит наличие и размеры, расскажет про оплату и доставку.</p></div>
+  <p class="lead">Укажите желаемые размеры. Консультант проверит наличие каждой вещи в выбранном цвете и размере и сообщит цену. Оплачивать на сайте ничего не нужно.</p></div>
   <div class="checkout">
     <div>
       <div class="cart-lines" data-cart-lines></div>
@@ -984,7 +1043,7 @@ function pageCart() {
       <label class="field"><span>Комментарий</span><textarea name="comment" rows="3" placeholder="Рост, привычный размер, удобное время для звонка"></textarea></label>
       <label class="check"><input type="checkbox" name="consent" value="1" required><span>Даю <a href="/soglasie/" target="_blank">согласие на обработку персональных данных</a> в соответствии с <a href="/politika-konfidentsialnosti/" target="_blank">политикой конфиденциальности</a></span></label>
       <div class="checkout__total" data-cart-total></div>
-      <button class="btn btn--dark btn--block" type="submit">Отправить запрос</button>
+      ${requestButton("Отправить запрос")}
       <p class="note">Это не оплата и не обязательство купить.</p>
       <p class="form__msg" data-form-msg role="status"></p>
     </form>
@@ -1000,14 +1059,14 @@ function pageThanks() {
   <p class="lead">Консультант бутика свяжется с вами в рабочее время (${esc(site.hours.toLowerCase())}), подтвердит наличие и размеры и расскажет про оплату и доставку.</p>
   <p data-order-id></p>
   <p>Если хотите быстрее — позвоните: <a class="link" href="tel:${site.phoneHref}" data-goal="phone_click">${esc(site.phone)}</a></p>
-  <div class="btn-row"><a class="btn btn--dark" href="/looks/">Посмотреть образы</a><a class="btn btn--ghost" href="/catalog/">Вернуться в каталог</a></div>
+  <div class="btn-row"><a class="btn btn--dark" href="/collections/">Посмотреть образы</a><a class="btn btn--ghost" href="/catalog/">Вернуться в каталог</a></div>
 </div>`;
   write("spasibo/index.html", layout({ title: `Спасибо за запрос | ${site.shopName}`, desc: "Запрос отправлен", path: "/spasibo/", body, noindex: true }));
 }
 
 function page404() {
   const body = `<div class="wrap narrow thanks"><p class="kicker">Ошибка 404</p><h1 class="h1 h1--page">Такой страницы нет</h1>
-  <p class="lead">Возможно, модель уже распродана или ссылка устарела. Загляните в каталог — там всё, что есть в наличии.</p>
+  <p class="lead">Возможно, ссылка устарела. В каталоге можно найти все модели по категории, сезону, размеру и цвету.</p>
   <div class="btn-row"><a class="btn btn--dark" href="/catalog/">Каталог</a><a class="btn btn--ghost" href="/">На главную</a></div></div>`;
   write("404.html", layout({ title: `Страница не найдена | ${site.shopName}`, desc: "Страница не найдена", path: "/404.html", body, noindex: true }));
 }
@@ -1057,21 +1116,24 @@ function catalogJs() {
   const data = {};
   for (const p of products)
     data[p.id] = {
-      t: p.title, a: p.article, u: p.url, p: p.price, s: !!p.short, z: p.sizesDe, c: p.category.name,
+      t: p.title, a: p.article, u: p.url, p: p.price, s: !!p.short, z: p.sizesDe,
+      c: p.category.name, category: p.category.id, season: p.season?.id,
       v: Object.fromEntries(p.variants.map((v) => [v.color, { n: colorName(v.color), h: cat.colors[v.color].hex, i: v.images[0]?.small || "" }])),
     };
   write("assets/catalog.js", `window.CATALOG=${JSON.stringify(data)};`);
 }
 
 function seoFiles() {
-  const urls = ["/", "/catalog/", "/collections/", ...["ss27", "fw26", "ss26"].filter((id) => id === "fw26" || newCollections[id]?.length).map((id) => `/collections/${id}/`), "/accessories/", "/shoes/", ...cat.categories.filter((c) => products.some((p) => p.category === c)).map((c) => `/catalog/${c.id}/`), ...products.map((p) => p.url), "/capsules/", ...capsules.map((c) => c.url), "/about/", "/looks/", "/boutique/", "/delivery/", "/politika-konfidentsialnosti/", "/soglasie/"];
+  const urls = ["/", "/catalog/", "/collections/", ...seasons.map((s) => s.url), "/accessories/", "/shoes/",
+    ...catalogCategories.map(categoryPath), ...products.map((p) => p.url), "/capsules/", ...capsules.map((c) => c.url),
+    "/about/", "/boutique/", "/delivery/", "/politika-konfidentsialnosti/", "/soglasie/"];
   write("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${site.domain}${u}</loc></url>`).join("\n")}\n</urlset>\n`);
   write("robots.txt", `User-agent: *\nDisallow: /cart/\nDisallow: /spasibo/\nDisallow: /send.php\nClean-param: utm_source&utm_medium&utm_campaign&utm_content&utm_term&yclid&c\n\nSitemap: ${site.domain}/sitemap.xml\n`);
-  // Товарный фид для Яндекса (Директ, Товары) — только позиции с ценой
+  // Цена и размерная сетка сами по себе не подтверждают наличие товара.
   const priced = products.filter((p) => p.price);
-  const offers = priced.flatMap((p) => p.variants.map((v) => `    <offer id="${p.id}-${v.color}" available="true">
+  const offers = priced.flatMap((p) => p.variants.filter((v) => v.inStock === true).map((v) => `    <offer id="${p.id}-${v.color}" available="true">
       <url>${site.domain}${p.url}?c=${v.color}</url><price>${p.price}</price><currencyId>RUR</currencyId>
-      <categoryId>${cat.categories.indexOf(p.category) + 1}</categoryId>
+      <categoryId>${categories.indexOf(p.category) + 1}</categoryId>
       ${v.images.slice(0, 5).map((im) => `<picture>${site.domain}${im.src}</picture>`).join("")}
       <name>${esc(`${p.title} ${site.brand} ${p.article}, ${colorName(v.color).toLowerCase()}`)}</name>
       <vendor>${esc(site.brand)}</vendor><vendorCode>${esc(p.article)}</vendorCode>
@@ -1084,14 +1146,14 @@ function seoFiles() {
   <shop>
     <name>${esc(site.shopName)}</name><company>${esc(site.legal.name)}</company><url>${site.domain}/</url>
     <currencies><currency id="RUR" rate="1"/></currencies>
-    <categories>${cat.categories.map((c, i) => `<category id="${i + 1}">${esc(c.name)}</category>`).join("")}</categories>
+    <categories>${categories.map((c, i) => `<category id="${i + 1}">${esc(c.name)}</category>`).join("")}</categories>
     <offers>
 ${offers.join("\n")}
     </offers>
   </shop>
 </yml_catalog>
 `);
-  if (!priced.length) console.log("· feed.yml пустой: у товаров пока нет цен");
+  if (!offers.length) console.log("· feed.yml пустой, нет вариантов с ценой и подтверждённым наличием");
 }
 
 // Превью ссылки (og:image) — та же монограмма «A», что в фавиконе, по центру белого поля.
@@ -1196,13 +1258,12 @@ pageHome();
 pageCatalog(null);
 pageComingSoon("/accessories/", "Аксессуары", "Сумки и другие дополнения к образу скоро появятся в каталоге.");
 pageComingSoon("/shoes/", "Обувь", "Готовим фотографии обуви и информацию о моделях.");
-for (const c of cat.categories) if (products.some((p) => p.category === c)) pageCatalog(c);
+for (const c of catalogCategories) pageCatalog(c);
 for (const p of products) pageProduct(p);
 pageCapsules();
 for (const c of capsules) pageCapsule(c);
 pageAbout();
-pageLooks();
-await pageCollections();
+pageCollections();
 pageBoutique();
 pageDelivery();
 pageCart();
@@ -1212,4 +1273,4 @@ pageLegal();
 seoFiles();
 if (BASE) applyBase();
 todoReport();
-console.log(`✓ Собрано: ${products.length} товаров, ${products.reduce((n, p) => n + p.variants.length, 0)} вариантов цвета, ${activeLooks.length} образов → dist/`);
+console.log(`✓ В каталоге ${modelCount(products.length)}, категорий — ${catalogCategories.length}. Коллекции (модели / кадры) — ${seasons.map((s) => `${s.label} ${s.products.length}/${s.frames.length}`).join(", ")} → dist/`);
